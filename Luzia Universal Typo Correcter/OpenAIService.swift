@@ -15,11 +15,12 @@ enum PrivateServer {
     }
 
     enum Failure: LocalizedError {
-        case noServer, tooLong, unauthorized, limited, unavailable, incomplete
+        case noServer, wrongService, tooLong, unauthorized, limited, unavailable, incomplete
 
         var errorDescription: String? {
             switch self {
             case .noServer: return "Configure the private Tailscale server in Preferences."
+            case .wrongService: return "Check the private Typo server. Your selection was not sent."
             case .tooLong: return "Select at most 8,000 characters and limit the prompt to 4,000 characters."
             case .unauthorized: return "This Mac is not enrolled. Check the device ID in Preferences."
             case .limited: return "The request or spending limit has been reached."
@@ -42,7 +43,7 @@ enum PrivateServer {
 
     static func request(host: String, token: String, model: String, prompt: String, text: String) throws -> URLRequest {
         let server = try validHost(host)
-        guard models.contains(model), let url = URL(string: "https://\(server):8443/v1/responses")
+        guard models.contains(model), let url = URL(string: "https://\(server):10443/v1/responses")
         else { throw Failure.noServer }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.incomplete }
         guard text.unicodeScalars.count <= 8000, prompt.unicodeScalars.count <= 4000
@@ -58,6 +59,21 @@ enum PrivateServer {
         return req
     }
 
+    // Check the exact route without a credential or selection. The marker detects a
+    // routing mistake. TLS authenticates the host and the POST still requires enrollment.
+    static func send(_ correction: URLRequest,
+                     via transmit: (URLRequest) async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse) {
+        guard let url = correction.url else { throw Failure.noServer }
+        var probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        probe.httpMethod = "HEAD"
+        let (_, reply) = try await transmit(probe)
+        guard let http = reply as? HTTPURLResponse, http.url == url, http.statusCode == 204,
+              http.value(forHTTPHeaderField: "X-Luzia-Typo-Protocol") == "1"
+        else { throw Failure.wrongService }
+        try Task.checkCancellation()
+        return try await transmit(correction)
+    }
+
     static func correct(host: String, model: String, prompt: String, text: String) async throws -> Result {
         let host = try validHost(host)
         let req = try request(host: host, token: LocalKeys.token(host: host), model: model,
@@ -69,7 +85,7 @@ enum PrivateServer {
         config.httpShouldSetCookies = false
         let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await send(req) { try await session.data(for: $0) }
         guard let http = response as? HTTPURLResponse, http.url == req.url else { throw Failure.unavailable }
         switch http.statusCode {
         case 200: break

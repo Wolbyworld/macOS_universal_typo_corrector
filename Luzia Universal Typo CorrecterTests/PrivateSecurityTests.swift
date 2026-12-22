@@ -22,7 +22,7 @@ final class PrivateSecurityTests: XCTestCase {
         }
         for model in PrivateServer.models {
             let req = try make(model, "helo")
-            XCTAssertTrue(req.url?.absoluteString == "https://node.example.ts.net:8443/v1/responses")
+            XCTAssertTrue(req.url?.absoluteString == "https://node.example.ts.net:10443/v1/responses")
             XCTAssertTrue(req.httpMethod == "POST")
             XCTAssertTrue(req.value(forHTTPHeaderField: "Authorization") == "Bearer " + token)
             XCTAssertTrue(req.value(forHTTPHeaderField: "X-Luzia-Secret") == nil)
@@ -37,6 +37,52 @@ final class PrivateSecurityTests: XCTestCase {
         }
         XCTAssertThrowsError(try make("other", "helo")) { XCTAssertTrue($0 is PrivateServer.Failure) }
         XCTAssertThrowsError(try make(PrivateServer.models[0], String(repeating: "a", count: 8001))) { XCTAssertTrue($0 is PrivateServer.Failure) }
+    }
+
+    func test_noPrivateDataOnUnexpectedService() async throws {
+        let req = try PrivateServer.request(host: "node.example.ts.net", token: String(repeating: "a", count: 64),
+                                            model: PrivateServer.models[0], prompt: "Fix", text: "helo")
+        let url = try XCTUnwrap(req.url)
+        let other = try XCTUnwrap(URL(string: "https://node.example.ts.net:8443/v1/responses"))
+        let cases: [(URL, Int, String?)] = [
+            (url, 200, "1"), (url, 204, nil), (url, 204, "2"), (url, 302, "1"),
+            (url, 401, nil), (other, 204, "1")
+        ]
+        for (target, status, version) in cases {
+            var methods: [String] = []
+            do {
+                _ = try await PrivateServer.send(req) { probe in
+                    methods.append(probe.httpMethod ?? "")
+                    XCTAssertEqual(probe.url, url)
+                    XCTAssertNil(probe.httpBody)
+                    XCTAssertNil(probe.value(forHTTPHeaderField: "Authorization"))
+                    let headers = version.map { ["X-Luzia-Typo-Protocol": $0] }
+                    let response = try XCTUnwrap(HTTPURLResponse(url: target, statusCode: status,
+                                                                 httpVersion: nil, headerFields: headers))
+                    return (Data(), response)
+                }
+                XCTFail("Unexpected handler accepted")
+            } catch PrivateServer.Failure.wrongService {}
+            XCTAssertEqual(methods, ["HEAD"])
+        }
+    }
+
+    func test_onlyPostAfterMatchingProbe() async throws {
+        let req = try PrivateServer.request(host: "node.example.ts.net", token: String(repeating: "b", count: 64),
+                                            model: PrivateServer.models[0], prompt: "Fix", text: "helo")
+        let url = try XCTUnwrap(req.url)
+        var methods: [String] = []
+        _ = try await PrivateServer.send(req) { outgoing in
+            let probe = outgoing.httpMethod == "HEAD"
+            methods.append(outgoing.httpMethod ?? "")
+            XCTAssertEqual(outgoing.url, url)
+            XCTAssertEqual(outgoing.httpBody == nil, probe)
+            XCTAssertEqual(outgoing.value(forHTTPHeaderField: "Authorization") == nil, probe)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: probe ? 204 : 200,
+                httpVersion: nil, headerFields: probe ? ["x-luzia-typo-protocol": "1"] : nil))
+            return (Data(), response)
+        }
+        XCTAssertEqual(methods, ["HEAD", "POST"])
     }
 
     func test_authenticatedHistory() throws {
