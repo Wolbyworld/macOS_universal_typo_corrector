@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "LuziaUniversalTypoCorrecter",
     platforms: [
-        .macOS(.v11)
+        .macOS(.v12)
     ],
     products: [
         .library(
@@ -12,7 +12,7 @@ let package = Package(
             targets: ["LuziaUniversalTypoCorrecter"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.4.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", .exact("2.11.0")),
     ],
     targets: [
         .target(
@@ -21,4 +21,4 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle")
             ]),
     ]
-) 
+)

@@ -49,3 +49,6 @@ build-enterprise.sh
 # Log files
 *.log
 *.tsv
+*.sealed
+*.xcarchive/
+private-config/

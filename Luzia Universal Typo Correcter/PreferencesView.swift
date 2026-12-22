@@ -3,75 +3,33 @@ import SwiftUI
 struct PreferencesView: View {
     @EnvironmentObject var appState: AppState
     @State private var newExcludedApp = ""
+    @State private var server = ""
     @State private var showingAlert = false
     @State private var alertMessage = ""
-    
+
     var body: some View {
         TabView {
             // General Tab
             Form {
-                Section("API Configuration") {
-                    // Show enterprise mode badge if applicable
-                    if appState.isEnterpriseMode {
-                        HStack {
-                            Image(systemName: "building.2.fill")
-                                .foregroundColor(.blue)
-                            Text("Enterprise Mode")
-                                .font(.subheadline)
-                                .foregroundColor(.blue)
-                            Spacer()
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    // Option 1: Company Proxy
-                    Button(action: {
-                        appState.useProxy = true
-                    }) {
-                        HStack(spacing: 12) {
-                            Image(systemName: appState.useProxy ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(appState.useProxy ? .accentColor : .gray)
-                                .font(.system(size: 18))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Company Proxy")
-                                    .foregroundColor(.primary)
-                                if appState.isEnterpriseMode {
-                                    Text("Pre-configured")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    // Option 2: Personal API Key
-                    Button(action: {
-                        appState.useProxy = false
-                    }) {
-                        HStack(spacing: 12) {
-                            Image(systemName: !appState.useProxy ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(!appState.useProxy ? .accentColor : .gray)
-                                .font(.system(size: 18))
-
-                            Text("Personal OpenAI API Key")
-                                .foregroundColor(.primary)
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    // Show API key field only when not using proxy
-                    if !appState.useProxy {
-                        SecureField("", text: $appState.apiKey)
+                Section("Private correction service") {
+                    HStack {
+                        TextField("machine.tailnet.ts.net", text: $server)
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(.body, design: .monospaced))
+                            .onAppear { server = appState.serverHost }
+                        Button("Use server") { appState.configureServer(server) }
                     }
-
-                    Divider()
-
+                    if !appState.enrollmentID.isEmpty {
+                        Text("Device ID for " + appState.serverHost)
+                            .font(.caption)
+                        Text(verbatim: appState.enrollmentID)
+                            .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                    } else {
+                        Text("Enter your Tailscale hostname, then enroll this Mac using the displayed ID.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !appState.configurationError.isEmpty {
+                        Text(appState.configurationError).font(.caption).foregroundStyle(.red)
+                    }
                     Picker("Model", selection: $appState.selectedModel) {
                         ForEach(appState.availableModels, id: \.self) { model in
                             Text(appState.displayName(for: model)).tag(model)
@@ -83,7 +41,7 @@ struct PreferencesView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         TextEditor(text: $appState.systemPrompt)
                             .font(.system(size: 12, design: .monospaced))
-                            .frame(height: 200)
+                            .frame(height: 155)
                             .scrollContentBackground(.hidden)
                             .background(Color(NSColor.textBackgroundColor))
                             .cornerRadius(4)
@@ -94,7 +52,7 @@ struct PreferencesView: View {
                         .font(.caption)
                     }
                 }
-                
+
                 Section("Global Shortcut") {
                     Text("⇧⌘G (Default)")
                         .foregroundColor(.secondary)
@@ -102,7 +60,7 @@ struct PreferencesView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                
+
                 Section("App Behavior") {
                     Toggle("Open on Startup", isOn: $appState.openOnStartup)
                     Text("Automatically launch Luzia when you log into macOS")
@@ -113,14 +71,14 @@ struct PreferencesView: View {
             .tabItem {
                 Label("General", systemImage: "gear")
             }
-            
+
             // Excluded Apps Tab
             Form {
                 Section("Add Application") {
                     HStack {
                         TextField("Bundle Identifier", text: $newExcludedApp)
                             .textFieldStyle(.roundedBorder)
-                        
+
                         Button("Add") {
                             if !newExcludedApp.isEmpty {
                                 appState.addExcludedApp(newExcludedApp.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -129,7 +87,7 @@ struct PreferencesView: View {
                         }
                         .disabled(newExcludedApp.isEmpty)
                     }
-                    
+
                     Button("Add Current App") {
                         if let frontmostApp = NSWorkspace.shared.frontmostApplication,
                            let bundleId = frontmostApp.bundleIdentifier {
@@ -142,7 +100,7 @@ struct PreferencesView: View {
                         }
                     }
                 }
-                
+
                 Section("Excluded Applications") {
                     if appState.excludedApps.isEmpty {
                         Text("No excluded apps")
@@ -173,7 +131,7 @@ struct PreferencesView: View {
             .alert(alertMessage, isPresented: $showingAlert) {
                 Button("OK", role: .cancel) {}
             }
-            
+
             // Advanced Tab
             Form {
                 Section("Clipboard") {
@@ -318,27 +276,30 @@ struct PreferencesView: View {
                 Label("Advanced", systemImage: "slider.horizontal.3")
             }
 
+            PrivateHistoryView()
+                .tabItem { Label("History", systemImage: "clock") }
+
             // About Tab
             VStack(spacing: 20) {
                 Image(systemName: "textformat.abc.dottedunderline")
                     .font(.system(size: 64))
-                
+
                 Text("Luzia Universal Typo Correcter")
                     .font(.title)
-                
+
                 Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown")")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
-                
+
                 Divider()
-                
+
                 Text("A lightweight app that corrects typos in any text field.\n" +
                      "Simply select text with your cursor and press ⇧⌘G.")
                     .multilineTextAlignment(.center)
                     .padding()
-                
+
                 Spacer()
-                
+
                 Text("© 2025")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -352,4 +313,4 @@ struct PreferencesView: View {
         .padding()
         .frame(width: 600, height: 550)
     }
-} 
+}
