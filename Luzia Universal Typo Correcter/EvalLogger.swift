@@ -1,98 +1,116 @@
 import Foundation
+import CryptoKit
+import SwiftUI
 
-/// Append-only TSV logger for evaluation datasets.
-/// One line per entry with the following columns:
-/// timestamp, prompt, completion, system_prompt, model, tokens_in, tokens_out, reasoning_effort
-final class EvalLogger {
-    static let shared = EvalLogger()
+// One authenticated, encrypted file per correction. The preceding TSV remains untouched.
+actor CorrectionHistory {
+    static let shared = CorrectionHistory()
 
-    private let ioQueue = DispatchQueue(label: "EvalLogger.IO")
-    private let fileURL: URL
-
-    private init() {
-        let fm = FileManager.default
-        // ~/Library/Application Support/Luzia/Evals/evals_log.tsv
-        let base = (try? fm.url(for: .applicationSupportDirectory,
-                                in: .userDomainMask,
-                                appropriateFor: nil,
-                                create: true)) ?? fm.temporaryDirectory
-        let dir = base.appendingPathComponent("Luzia", isDirectory: true)
-            .appendingPathComponent("Evals", isDirectory: true)
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        self.fileURL = dir.appendingPathComponent("evals_log.tsv", isDirectory: false)
-
-        // Write header if file doesn't exist
-        if !fm.fileExists(atPath: fileURL.path) {
-            let header = "timestamp\tprompt\tcompletion\tsystem_prompt\tmodel\ttokens_in\ttokens_out\treasoning_effort\n"
-            try? header.data(using: .utf8)?.write(to: fileURL, options: .atomic)
-        }
+    struct Entry: Codable, Identifiable, Sendable {
+        var id = UUID()
+        var date = Date()
+        let input: String
+        let correction: String
+        let instructions: String
+        let model: String
+        let inputTokens: Int
+        let outputTokens: Int
     }
 
-    func log(timestamp: Date = Date(),
-             prompt: String,
-             completion: String,
-             systemPrompt: String,
-             model: String,
-             tokensIn: Int,
-             tokensOut: Int,
-             reasoningEffort: String?) {
-        let line = makeTSVLine(timestamp: timestamp,
-                               prompt: prompt,
-                               completion: completion,
-                               systemPrompt: systemPrompt,
-                               model: model,
-                               tokensIn: tokensIn,
-                               tokensOut: tokensOut,
-                               reasoningEffort: reasoningEffort)
-        ioQueue.async { [fileURL] in
-            guard let data = line.data(using: .utf8) else { return }
-            if let handle = try? FileHandle(forWritingTo: fileURL) {
-                defer { try? handle.close() }
-                do { try handle.seekToEnd() } catch { /* ignore */ }
-                try? handle.write(contentsOf: data)
-            } else {
-                try? data.write(to: fileURL, options: .atomic)
-            }
+    static func encode(_ entry: Entry, key: SymmetricKey) throws -> Data {
+        let payload = try JSONEncoder().encode(entry)
+        let sealed = try AES.GCM.seal(payload, using: key)
+        guard let data = sealed.combined else { throw LocalKeys.Failure.invalidItem }
+        return data
+    }
+
+    static func decode(_ bytes: Data, key: SymmetricKey) throws -> Entry {
+        let sealed = try AES.GCM.SealedBox(combined: bytes)
+        let data = try AES.GCM.open(sealed, using: key)
+        return try JSONDecoder().decode(Entry.self, from: data)
+    }
+
+    private func directory() throws -> URL {
+        let manager = FileManager.default
+        let base = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                   appropriateFor: nil, create: true)
+        let dir = base.appendingPathComponent("Luzia/PrivateHistory", isDirectory: true)
+        try manager.createDirectory(at: dir, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
+    func save(_ entry: Entry) throws {
+        let dir = try directory()
+        let stored = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        let key = try LocalKeys.historyKey(create: !stored.contains { $0.hasSuffix(".sealed") })
+        let data = try Self.encode(entry, key: key)
+        let stamp = Int64(entry.date.timeIntervalSince1970 * 1000)
+        let destination = dir.appendingPathComponent("\(stamp)-\(entry.id).sealed")
+        guard FileManager.default.createFile(atPath: destination.path, contents: data,
+                                             attributes: [.posixPermissions: 0o600])
+        else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    func recent() throws -> [Entry] {
+        let dir = try directory()
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasSuffix(".sealed") }.sorted(by: >).prefix(100)
+        guard !names.isEmpty else { return [] }
+        let key = try LocalKeys.historyKey(create: false)
+        return try names.map { name in
+            try Self.decode(Data(contentsOf: dir.appendingPathComponent(name)), key: key)
         }
-    }
-
-    private func makeTSVLine(timestamp: Date,
-                             prompt: String,
-                             completion: String,
-                             systemPrompt: String,
-                             model: String,
-                             tokensIn: Int,
-                             tokensOut: Int,
-                             reasoningEffort: String?) -> String {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let ts = iso.string(from: timestamp)
-
-        let cols: [String] = [
-            ts,
-            escapeTSV(prompt),
-            escapeTSV(completion),
-            escapeTSV(systemPrompt),
-            escapeTSV(model),
-            String(tokensIn),
-            String(tokensOut),
-            escapeTSV(reasoningEffort ?? "")
-        ]
-        return cols.joined(separator: "\t") + "\n"
-    }
-
-    private func escapeTSV(_ s: String) -> String {
-        // Keep it one-line and spreadsheet-friendly
-        return s
-            .replacingOccurrences(of: "\t", with: "\\t")
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\n", with: "\\n")
     }
 }
 
+struct PrivateHistoryView: View {
+    @State private var entries: [CorrectionHistory.Entry] = []
+    @State private var problem = false
+    @State private var unlocked = false
+    @State private var currentRequest: UUID?
 
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Local correction history").font(.headline)
+            Text("The last 100 corrections are available on this Mac. Earlier TSV files are unchanged.")
+                .font(.caption).foregroundStyle(.secondary)
+            if unlocked {
+                Button("Hide history") { hide() }
+                if entries.isEmpty { Text("No new corrections yet.") }
+                List(entries) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: item.input).foregroundStyle(.secondary)
+                        Text(verbatim: item.correction)
+                    }.textSelection(.enabled).padding(.vertical, 5)
+                }
+            } else {
+                Button("Show saved corrections") {
+                    let request = UUID()
+                    currentRequest = request
+                    Task {
+                        do {
+                            let recent = try await CorrectionHistory.shared.recent()
+                            guard currentRequest == request, NSApp.isActive else { return }
+                            entries = recent
+                            problem = false
+                            unlocked = true
+                        } catch { problem = true }
+                    }
+                }
+                if problem { Text("History unavailable. Check this Mac’s Keychain.").foregroundStyle(.red) }
+            }
+            Spacer()
+        }
+        .padding()
+        .onDisappear { hide() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hide() }
+    }
 
-
-
+    private func hide() {
+        currentRequest = nil
+        entries = []
+        unlocked = false
+    }
+}

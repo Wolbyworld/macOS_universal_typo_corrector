@@ -1,0 +1,48 @@
+name: Mac security tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash Scripts/test-security.sh
+      - name: Check Release archive with a temporary ad hoc signature
+        run: |
+          set -euo pipefail
+          name="Luzia Universal Typo Correcter"
+          archive="$RUNNER_TEMP/Typo.xcarchive"
+          packages="$RUNNER_TEMP/packages"
+          xcodebuild -quiet -project "$name.xcodeproj" -scheme "$name" -configuration Release \
+            -destination 'generic/platform=macOS' -archivePath "$archive" \
+            -clonedSourcePackagesDirPath "$packages" -onlyUsePackageVersionsFromResolvedFile \
+            -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM='' archive
+          app="$archive/Products/Applications/$name.app"
+          info="$app/Contents/Info.plist"
+          ent="$RUNNER_TEMP/entitlements.plist"
+          codesign --verify --deep --strict "$app"
+          xcrun swift Scripts/ReadEntitlements.swift "$app" > "$ent"
+          plutil -lint "$ent"
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$ent")" == true ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.network.client' "$ent")" == true ]]
+          for suffix in spki spks; do
+            /usr/libexec/PlistBuddy -c 'Print :com.apple.security.temporary-exception.mach-lookup.global-name' "$ent" |
+              grep -Fq "luzia.Luzia-Universal-Typo-Correcter-$suffix"
+          done
+          [[ -x "$packages/artifacts/sparkle/Sparkle/bin/sign_update" ]]
+          for field in SUFeedURL SUPublicEDKey SUEnableInstallerLauncherService; do
+            bundled="$(plutil -extract "$field" raw -o - "$info")"
+            [[ -n "$bundled" && "$bundled" == "$(plutil -extract "$field" raw -o - Config/Info.plist)" ]]
+          done
+          for field in LuziaProxySecret LuziaProxyURL LuziaEnterpriseMode; do
+            if plutil -extract "$field" xml1 -o - "$info" >/dev/null 2>&1; then exit 1; fi
+          done
+          echo "Release archive metadata, signature structure and entitlements passed"

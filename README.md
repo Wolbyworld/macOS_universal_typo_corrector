@@ -1,114 +1,21 @@
 # Luzia Universal Typo Correcter
 
-A lightweight macOS utility that corrects typos and grammatical errors in any text field across your system.
+A private Mac menu-bar client for selected-text corrections. This version needs an enrolled device and the paired private service. Earlier shared credentials and direct provider settings cannot authorize corrections.
 
-## Features
+## Set up
 
-- 🔤 Universal text correction across any app
-- ⌨️ Global keyboard shortcut (⇧⌘G by default)
-- 🖋️ Preserves text formatting when possible
-- 🔒 Uses your own OpenAI API key OR company proxy
-- 🏢 Enterprise distribution support with pre-configured proxy
-- 🔐 Keychain integration for secure credential storage
-- ⚙️ Customizable system prompt
-- 🚫 Exclude apps where you don't want correction
+1. Use a verified Developer ID build. Connect to the intended tailnet. Open Preferences and enter the operator-confirmed Tailscale machine name in the form `machine.tailnet.ts.net`. The app accepts HTTPS on port 10443 only and refuses redirects.
+2. Press **Use server**. Give the server operator only the displayed device ID, a SHA-256 digest. Each server gets a separate, randomly generated 256-bit credential in this Mac's non-synchronizing Keychain. The server operator must bind the ID to the correct Tailscale login. Configured means the Mac has its local credential. Successful enrollment requires a verified correction.
+3. Grant Accessibility permission to the verified app. Select text in a supported editable field and press **⇧⌘G**. Choose GPT-OSS 20B or 120B. Only the selected text, configured instructions and fixed request settings go to the correction service, which sends the text and instructions to Groq.
 
-## Requirements
+Before each correction the Mac sends a HEAD request to the same path without a device credential or text. A missing or unexpected Typo protocol marker cancels the correction. This check catches routing mistakes. Always verify the server name with the operator. TLS, Tailscale access rules and device enrollment remain necessary.
 
-- macOS 11.0 or later
-- An OpenAI API key (personal use) OR access to company proxy (enterprise deployment)
+The client checks the current process, window, field, selected range, text, secure-input status and clipboard before pasting. It skips unverifiable and protected fields. Some apps do not expose enough Accessibility information. Normal clipboard operations can be seen by clipboard managers. A short-lived clipboard copy is restored while the service responds. A later user copy takes priority.
 
-## Installation
+## History
 
-1. Download the latest release from the [Releases](https://github.com/Wolbyworld/macOS_universal_typo_corrector/releases) page
-2. Unzip and move Luzia Universal Typo Correcter to your Applications folder
-3. Launch the app and follow the setup instructions to add your OpenAI API key
-
-## Usage
-
-1. Select text in any application
-2. Press ⇧⌘G (Shift+Command+G)
-3. Wait for the correction (the menu bar icon will animate)
-4. The selected text will be replaced with the corrected version
-
-## Permissions
-
-The app will request the following permissions:
-- Accessibility permissions (to simulate keyboard shortcuts)
-- Notifications (for error messages)
+New complete corrections are encrypted locally using a separate AES-GCM key held in the device-only Keychain. Preferences → History shows the most recent 100 on request. Older encrypted records are retained in the app's Application Support directory. The original plaintext TSV stays in place and is never appended to or automatically imported. Losing this Mac's history key makes its encrypted records unreadable. If the Keychain is unavailable, the app displays a save failure and never writes plaintext as a fallback.
 
 ## Development
 
-This app is built with Swift and SwiftUI. To build from source:
-
-1. Clone the repository
-2. Open the project in Xcode
-3. Build and run
-
-### Standard Build (Personal Use)
-
-```bash
-./quick-deploy.sh
-```
-
-Builds and installs to `/Applications` for local testing.
-
-### Enterprise Distribution
-
-For company-wide deployment with pre-configured proxy:
-
-1. **Set up backend proxy** (optional):
-   - See `../universal_typo_backend/` for Flask backend
-   - Deploy to Heroku with rate limiting and analytics
-   - Get your proxy URL and shared secret
-
-2. **Create enterprise build**:
-   ```bash
-   # Copy template and add your secrets
-   cp build-enterprise.sh.template build-enterprise.sh
-   # Edit build-enterprise.sh with your proxy URL and secret
-   vim build-enterprise.sh
-
-   # Build enterprise DMG
-   ./build-enterprise.sh
-   ```
-
-3. **Distribute**:
-   - Upload `Luzia-Enterprise.dmg` to shared drive
-   - Employees drag app to Applications folder
-   - No API key configuration needed!
-
-**Security:**
-- Secrets stored in macOS Keychain (encrypted at rest)
-- Enterprise proxy secret XOR-obfuscated in app bundle
-- Backend enforces rate limiting (1000 req/hour default)
-
-### Build Scripts
-
-- `quick-deploy.sh` - Build and install standard version locally
-- `build-enterprise.sh` - Build enterprise DMG with pre-configured proxy
-- `create-dmg.sh` - Create DMG with drag-to-Applications UI
-
-## Enterprise Backend
-
-The app supports a Flask-based proxy backend for company-wide deployments:
-
-**Features:**
-- Centralized API key management (no individual keys needed)
-- Global rate limiting (prevents abuse)
-- Usage analytics and cost tracking
-- Postgres logging for all requests
-
-**Setup:**
-See the backend repository at `../universal_typo_backend/` or deploy your own Flask proxy.
-
-## Privacy
-
-- Your text is sent to OpenAI for correction using your own API key or company proxy
-- No data is stored by the app beyond your preferences
-- The app does not collect any analytics
-- Local logs stored in `~/Library/Application Support/Luzia/Evals/`
-
-## License
-
-MIT License 
+Use the Xcode project on macOS. Run `bash Scripts/test-security.sh` for focused tests. The ad hoc test host is for test execution only. It is never installed. Use the [release checklist](SCRIPTS.md) to create a distribution candidate.

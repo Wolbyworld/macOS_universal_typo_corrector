@@ -11,11 +11,10 @@ import AppKit
 // This eliminates SwiftUI App structure that conflicts with LSUIElement
 @main
 class Main {
-    static func main() {
+    @MainActor static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
         app.run()
     }
 }
-
