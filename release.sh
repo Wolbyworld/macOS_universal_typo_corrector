@@ -52,7 +52,8 @@ grep -q '^Authority=Developer ID Application:' "$stage/signing.txt"
 grep -q "^TeamIdentifier=$DEVELOPMENT_TEAM$" "$stage/signing.txt"
 grep -q 'flags=.*runtime' "$stage/signing.txt"
 grep -q '^Timestamp=' "$stage/signing.txt"
-/usr/bin/codesign -d --entitlements - "$app" > "$ent"
+xcrun swift Scripts/ReadEntitlements.swift "$app" > "$ent"
+/usr/bin/plutil -lint "$ent"
 read_entitlement() { /usr/libexec/PlistBuddy -c "Print :$1" "$ent"; }
 [[ "$(read_entitlement com.apple.security.app-sandbox)" == true ]]
 [[ "$(read_entitlement com.apple.security.network.client)" == true ]]
